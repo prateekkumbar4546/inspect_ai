@@ -1679,6 +1679,77 @@ async def test_call_denoting_indistinct_tools_is_approved_as_each_of_them() -> N
     delete.assert_not_awaited()
 
 
+@approver(name="test_bridge_record_view")
+def view_recording_approver(seen: list[tuple[str, str]]) -> Approver:
+    async def approve(
+        message: str,
+        call: ToolCall,
+        view: ToolCallView,
+        history: list[ChatMessage],
+    ) -> Approval:
+        assert view.call is not None
+        seen.append((call.function, view.call.content))
+        return Approval(decision="approve")
+
+    return approve
+
+
+async def test_approver_sees_each_indistinct_targets_own_view() -> None:
+    """Approval reviews a bridged call with its target tool's viewer.
+
+    A call denoting several bridged tools is reviewed as each of them, so
+    each review must be shown that tool's own `ToolCallView`, not the
+    default rendering.
+    """
+    bridge, viewed = indistinct_tools_with_viewers()
+    seen: list[tuple[str, str]] = []
+    bridge.approval = [ApprovalPolicy(view_recording_approver(seen), "*")]
+    call = ToolCall(id="proposed", function="summarize", arguments={"path": "x"})
+
+    run = await run_bridge(
+        [tool_calls_output(call)], bridge=bridge, tools=declare("summarize")
+    )
+
+    assert run.generations == 1
+    assert seen == [
+        ("read_file", "view of read_file"),
+        ("delete_file", "view of delete_file"),
+    ]
+    assert viewed == ["read_file", "delete_file"]
+
+
+async def test_raising_indistinct_target_viewer_rejects_the_call() -> None:
+    """A viewer that raises rejects the call instead of showing a fallback.
+
+    The approver is not consulted for that target, no execution grant is
+    registered, and the model is told why the call was rejected.
+    """
+    bridge, viewed = indistinct_tools_with_viewers(raising="delete_file")
+    seen: list[tuple[str, str]] = []
+    bridge.approval = [ApprovalPolicy(view_recording_approver(seen), "*")]
+    call = ToolCall(id="proposed", function="summarize", arguments={"path": "x"})
+
+    run = await run_bridge(
+        [
+            tool_calls_output(call),
+            ModelOutput.from_content(model="mockllm/model", content="Done."),
+        ],
+        bridge=bridge,
+        tools=declare("summarize"),
+    )
+
+    assert run.generations == 2
+    (result,) = run.tool_results(1)
+    assert result.error is not None
+    assert "delete_file" in result.error.message
+    assert "delete_file viewer failed" in result.error.message
+    # the first target was approved on its own view; the raising target's
+    # review never reached the approver
+    assert seen == [("read_file", "view of read_file")]
+    assert viewed == ["read_file", "delete_file"]
+    assert not bridge._tool_execution_grants
+
+
 async def test_modify_of_a_call_denoting_indistinct_tools_fails_the_sample() -> None:
     """The other tool's review approved the unmodified arguments, so a rewrite is refused."""
     bridge, _, _ = indistinct_read_and_delete(

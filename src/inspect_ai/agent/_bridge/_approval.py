@@ -223,15 +223,17 @@ async def apply_bridge_tool_approval(
             reviewed_calls = bridge.reviewed_calls(call, tools)
             selected_reviewed = reviewed_calls.calls[0]
             if approval_active:
-                for target, bridged_tool in zip(
-                    reviewed_calls.calls, reviewed_calls.targets
+                for target, viewer, bridged_tool in zip(
+                    reviewed_calls.calls,
+                    reviewed_calls.viewers,
+                    reviewed_calls.targets,
                 ):
                     reviewed = deepcopy(target)
                     shown = deepcopy(target)
                     approved, approval = await apply_tool_approval(
                         message,
                         reviewed,
-                        None,
+                        viewer,
                         approval_history,
                         execution_id=target_execution_id(execution_id, bridged_tool),
                         span_id=span_id,
